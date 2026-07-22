@@ -1,5 +1,7 @@
 # Isaac GR00T N1.7 + ARX-R5 入门工作区
 
+> 服务器迁移入口：请先阅读 [服务器复现与 ARX 后续计划](docs/server_reproduction.md)，按其中的顺序在大盘服务器上重新下载并运行。
+
 这个工作区把 NVIDIA 当前的 GR00T N1.7 GA 教程固定成一套可重复执行的本机流程，并把后续 ARX-R5 接入所需的数据与控制接口单独定义出来。
 
 ## 当前状态（2026-07-21）
@@ -31,11 +33,12 @@ cp .env.example .env  # 可选；当前默认路径可直接使用
 ```bash
 make preflight
 make setup        # 已完成；重复执行是幂等的
+make verify-data
 make replay-smoke # 已通过
 make open-loop
 ```
 
-这五步分别完成：环境检查、官方 Python 3.12/Torch 2.9 环境、无权重 server/client 检查、N1.7 base + DROID 官方开环推理。
+这五步分别完成：环境检查、官方 Python 3.12/Torch 2.9 环境、官方 demo 完整性检查、无权重 server/client 检查、N1.7 base + DROID 官方开环推理。
 
 若要看策略服务接口：
 
@@ -80,6 +83,7 @@ GR00T 不是 cuMotion 的替代品，也不会读取 MoveIt/XRDF 后自动理解
 
 详细命令见：
 
+- [服务器复现与 ARX 后续计划](docs/server_reproduction.md)
 - [官方基线说明](docs/official_workflows.md)
 - [本机环境审计](docs/environment_audit.md)
 - [ARX-R5 接入设计](docs/arx_r5_integration.md)
@@ -98,4 +102,3 @@ scripts/                     可重复执行的检查、安装、推理与验证
 运行 `make help` 可查看所有入口。
 
 手工复制官方仓库里的 `uv run` 命令到新终端时，必须先导出根目录 `.env`；优先使用本工作区的 `make`/`scripts` wrapper，因为 `uv` 本身不会自动读取父目录配置。
-# Arx_GROOT
