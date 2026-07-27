@@ -16,7 +16,33 @@ export GR00T_COMMIT="${GR00T_COMMIT:-9c7e746b2cd37a810070a98ef41d290a07e806c2}"
 export HF_HOME="${HF_HOME:-$HOME/.cache/huggingface}"
 export UV_CACHE_DIR="${UV_CACHE_DIR:-$HOME/.cache/uv}"
 export UV_PROJECT_ENVIRONMENT="${UV_PROJECT_ENVIRONMENT:-$GR00T_DIR/.venv}"
+export UV_PYTHON_INSTALL_DIR="${UV_PYTHON_INSTALL_DIR:-$UV_CACHE_DIR/python}"
+export UV_TOOL_DIR="${UV_TOOL_DIR:-$UV_CACHE_DIR/tools}"
+export UV_TOOL_BIN_DIR="${UV_TOOL_BIN_DIR:-$UV_TOOL_DIR/bin}"
+export UV_HTTP_TIMEOUT="${UV_HTTP_TIMEOUT:-600}"
+export GR00T_WHEELHOUSE="${GR00T_WHEELHOUSE:-}"
+export GR00T_FFMPEG_ROOT="${GR00T_FFMPEG_ROOT:-}"
+if [[ -n "$GR00T_FFMPEG_ROOT" && -d "$GR00T_FFMPEG_ROOT/lib" ]]; then
+    export LD_LIBRARY_PATH="$GR00T_FFMPEG_ROOT/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+fi
 export GR00T_OUTPUT_DIR="${GR00T_OUTPUT_DIR:-$WORKSPACE_ROOT/outputs}"
+export ARX_DATA_ROOT="${ARX_DATA_ROOT:-$WORKSPACE_ROOT/datasets}"
+export ARX_CHECKPOINT_ROOT="${ARX_CHECKPOINT_ROOT:-$WORKSPACE_ROOT/checkpoints}"
+export GR00T_LFS_INCLUDE="${GR00T_LFS_INCLUDE:-demo_data/**,scripts/deployment/dgpu/wheels/**,scripts/deployment/orin/wheels/**,scripts/deployment/spark/wheels/**,scripts/deployment/thor/wheels/**}"
+export GR00T_FLASH_ATTN_WHEEL="${GR00T_FLASH_ATTN_WHEEL:-}"
+export GR00T_FLASH_ATTN_WHEEL_URL="${GR00T_FLASH_ATTN_WHEEL_URL:-}"
+export GR00T_FLASH_ATTN_SHA256="${GR00T_FLASH_ATTN_SHA256:-4e2f9e39313266b1544b68138b15b91ee6221eccf14f7902b7c6620351340810}"
+export GR00T_OFFLINE="${GR00T_OFFLINE:-0}"
+if [[ "$GR00T_OFFLINE" == "1" ]]; then
+    export HF_HUB_OFFLINE=1
+    export TRANSFORMERS_OFFLINE=1
+    export HF_HUB_DISABLE_TELEMETRY="${HF_HUB_DISABLE_TELEMETRY:-1}"
+    export NO_ALBUMENTATIONS_UPDATE="${NO_ALBUMENTATIONS_UPDATE:-1}"
+    # transformers 4.57 still calls model_info() while patching tokenizer
+    # regexes, even when every tokenizer file is local. GR00T ships a guarded
+    # short-circuit for non-Mistral model IDs; enable it for real offline runs.
+    export GROOT_PATCH_MISTRAL="${GROOT_PATCH_MISTRAL:-1}"
+fi
 
 export GR00T_MODEL_ID="${GR00T_MODEL_ID:-nvidia/GR00T-N1.7-3B}"
 export GR00T_COSMOS_MODEL_ID="${GR00T_COSMOS_MODEL_ID:-nvidia/Cosmos-Reason2-2B}"
@@ -48,6 +74,14 @@ ensure_repo() {
 ensure_venv() {
     [[ -x "$UV_PROJECT_ENVIRONMENT/bin/python" ]] || die \
         "GR00T environment is missing at $UV_PROJECT_ENVIRONMENT. Run: make setup"
+    "$UV_PROJECT_ENVIRONMENT/bin/python" - <<'PY' >/dev/null 2>&1 || die \
+        "GR00T environment at $UV_PROJECT_ENVIRONMENT is incomplete. Run: make setup"
+import importlib
+
+required = ("torch", "gr00t", "flash_attn", "torchcodec", "transformers")
+for name in required:
+    importlib.import_module(name)
+PY
 }
 
 free_gib() {
@@ -60,17 +94,22 @@ free_gib() {
 }
 
 run_uv() {
-    uv --project "$GR00T_DIR" run --frozen "$@"
+    local args=(--project "$GR00T_DIR" run --frozen)
+    if [[ -n "$GR00T_WHEELHOUSE" || -n "$GR00T_FLASH_ATTN_WHEEL" || -n "$GR00T_FLASH_ATTN_WHEEL_URL" ]]; then
+        # Locally installed locked wheels have file:// provenance, so an automatic
+        # uv sync would try to replace them from the unreachable URLs in uv.lock.
+        args+=(--no-sync)
+    fi
+    uv "${args[@]}" "$@"
 }
 
 model_cache_ready() {
-    local base_root="$HF_HOME/hub/models--nvidia--GR00T-N1.7-3B/snapshots"
-    local cosmos_root="$HF_HOME/hub/models--nvidia--Cosmos-Reason2-2B/snapshots"
-    local base_shard_1 base_shard_2 cosmos_weight
-    base_shard_1="$(find -L "$base_root" -type f -name 'model-00001-of-00002.safetensors' -size +100M -print -quit 2>/dev/null || true)"
-    base_shard_2="$(find -L "$base_root" -type f -name 'model-00002-of-00002.safetensors' -size +100M -print -quit 2>/dev/null || true)"
-    cosmos_weight="$(find -L "$cosmos_root" -type f -name 'model.safetensors' -size +100M -print -quit 2>/dev/null || true)"
-    [[ -n "$base_shard_1" && -n "$base_shard_2" && -n "$cosmos_weight" ]]
+    python3 "$WORKSPACE_ROOT/scripts/verify_model_cache.py" \
+        "$HF_HOME" --fast >/dev/null 2>&1
+}
+
+hf_credential_present() {
+    [[ -n "${HF_TOKEN:-}" || -s "$HF_HOME/token" || -s "$HF_HOME/stored_tokens" ]]
 }
 
 ensure_inference_ready() {
@@ -84,8 +123,14 @@ ensure_inference_ready() {
     fi
     (( hf_free >= required_free )) || die \
         "Only ${hf_free} GiB free for HF_HOME=$HF_HOME; need at least ${required_free} GiB"
-    hf auth whoami >/dev/null 2>&1 || die \
-        "Run 'make hf-login' after accepting access to $GR00T_COSMOS_MODEL_ID"
-    hf download "$GR00T_COSMOS_MODEL_ID" --include '*.safetensors' --dry-run --format quiet \
-        >/dev/null 2>&1 || die "Hugging Face account lacks access to $GR00T_COSMOS_MODEL_ID"
+    if model_cache_ready; then
+        return
+    fi
+    hf_credential_present || die \
+        "Model cache is incomplete and no local Hugging Face credential is present. Run 'make hf-login' or copy the complete HF cache from the 5090 machine."
+    timeout 30 hf auth whoami >/dev/null 2>&1 || die \
+        "A local Hugging Face credential exists, but authentication cannot be verified while the model cache is incomplete. The official endpoint may be unreachable; copy the complete base and Cosmos cache from the 5090 machine."
+    timeout 60 hf download "$GR00T_COSMOS_MODEL_ID" --include '*.safetensors' \
+        --dry-run --format quiet >/dev/null 2>&1 || die \
+        "The local Hugging Face credential was recognized, but access to $GR00T_COSMOS_MODEL_ID or its download endpoint failed. Copy the complete base and Cosmos cache from the 5090 machine."
 }

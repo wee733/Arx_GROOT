@@ -1,0 +1,59 @@
+{
+  "schema_version": "arx-r5-joint-v1",
+  "robot_type": "arx_r5",
+  "fps": 30,
+  "action_horizon": 16,
+  "camera_keys": [
+    "front",
+    "wrist"
+  ],
+  "joint_names": [
+    "joint1",
+    "joint2",
+    "joint3",
+    "joint4",
+    "joint5",
+    "joint6",
+    "gripper"
+  ],
+  "units": [
+    "rad",
+    "rad",
+    "rad",
+    "rad",
+    "rad",
+    "rad",
+    "m"
+  ],
+  "lower_limits": [
+    -3.14,
+    0.0,
+    0.0,
+    -1.3,
+    -1.57,
+    -2.1,
+    0.0
+  ],
+  "upper_limits": [
+    2.6,
+    3.0,
+    3.14,
+    1.3,
+    1.57,
+    2.1,
+    0.044
+  ],
+  "allowed_action_sources": [
+    "isaac_joint_commands",
+    "controller_desired",
+    "policy_interface_target",
+    "rate_limited_command"
+  ],
+  "timestamp_median_tolerance_ratio": 0.1,
+  "timestamp_max_tolerance_ratio": 0.5,
+  "video_fps_tolerance": 0.05,
+  "camera_timestamp_max_skew_frames": 0.5,
+  "video_codec": "h264",
+  "video_pix_fmt": "yuv420p",
+  "joint_limit_tolerance": 0.001
+}

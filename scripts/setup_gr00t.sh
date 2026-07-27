@@ -8,6 +8,7 @@ require_command git
 require_command git-lfs
 require_command uv
 require_command ffmpeg
+require_command sha256sum
 
 # Check every write target before cloning or materializing LFS objects.
 repo_free="$(free_gib "$GR00T_DIR")"
@@ -55,7 +56,7 @@ fi
 
 echo "Fetching only official demo data and platform wheels from Git LFS ..."
 git -C "$GR00T_DIR" lfs pull \
-    --include='demo_data/**,scripts/deployment/dgpu/wheels/**,scripts/deployment/orin/wheels/**,scripts/deployment/spark/wheels/**,scripts/deployment/thor/wheels/**' \
+    --include="$GR00T_LFS_INCLUDE" \
     --exclude='media/**'
 
 repo_free="$(free_gib "$GR00T_DIR")"
@@ -68,40 +69,64 @@ uv_free="$(free_gib "$UV_CACHE_DIR")"
     "Only ${uv_free} GiB free at $UV_CACHE_DIR; need at least ${uv_required} GiB before uv sync"
 
 echo "Creating the official locked Python 3.12 environment ..."
-uv --project "$GR00T_DIR" sync --python 3.12 --frozen
+flash_configured=0
+sync_args=(--project "$GR00T_DIR" sync --python 3.12 --frozen)
+if [[ -n "$GR00T_FLASH_ATTN_WHEEL" || -n "$GR00T_FLASH_ATTN_WHEEL_URL" ]]; then
+    flash_configured=1
+    sync_args+=(--no-install-package flash-attn)
+fi
 
-echo "Verifying imports and CUDA ..."
-run_uv python - <<'PY'
-import torch
-import gr00t
-import flash_attn
-import importlib.metadata
-import torchcodec
+if [[ -n "$GR00T_WHEELHOUSE" ]]; then
+    require_command python3
+    wheelhouse_tool="$WORKSPACE_ROOT/scripts/fetch_locked_wheelhouse.py"
+    lock_path="$GR00T_DIR/uv.lock"
+    echo "Verifying the locked local wheelhouse at $GR00T_WHEELHOUSE ..."
+    python3 "$wheelhouse_tool" "$lock_path" "$GR00T_WHEELHOUSE" --verify-only
+    mapfile -t wheelhouse_packages < <(
+        python3 "$wheelhouse_tool" "$lock_path" "$GR00T_WHEELHOUSE" --print-packages
+    )
+    mapfile -t wheelhouse_paths < <(
+        python3 "$wheelhouse_tool" "$lock_path" "$GR00T_WHEELHOUSE" --print-paths
+    )
+    for package in "${wheelhouse_packages[@]}"; do
+        sync_args+=(--no-install-package "$package")
+    done
+    echo "Syncing cache-resident locked packages with network access disabled ..."
+    uv "${sync_args[@]}" --offline
+    echo "Installing the separately verified locked wheelhouse packages ..."
+    uv pip install --python "$UV_PROJECT_ENVIRONMENT/bin/python" --offline --no-deps \
+        "${wheelhouse_paths[@]}"
+else
+    uv "${sync_args[@]}"
+fi
 
-assert torch.cuda.is_available(), "PyTorch cannot see CUDA"
-major, minor = torch.cuda.get_device_capability(0)
-print("GR00T import: OK")
-print("PyTorch:", torch.__version__, "CUDA runtime:", torch.version.cuda)
-print("GPU:", torch.cuda.get_device_name(0), "capability:", f"{major}.{minor}")
-print("flash-attn:", importlib.metadata.version("flash-attn"))
-print("torchcodec:", importlib.metadata.version("torchcodec"))
-PY
+if (( flash_configured )); then
+    flash_wheel="$GR00T_FLASH_ATTN_WHEEL"
+    if [[ -z "$flash_wheel" ]]; then
+        require_command curl
+        wheel_dir="$UV_CACHE_DIR/manual-wheels"
+        mkdir -p "$wheel_dir"
+        wheel_name="flash_attn-2.8.3+cu12torch2.9cxx11abiTRUE-cp312-cp312-linux_x86_64.whl"
+        flash_wheel="$wheel_dir/$wheel_name"
+        if [[ ! -f "$flash_wheel" ]]; then
+            echo "Downloading flash-attn through the configured transport URL ..."
+            partial="$flash_wheel.partial"
+            rm -f -- "$partial"
+            curl --fail --location --retry 3 --retry-delay 2 \
+                --output "$partial" "$GR00T_FLASH_ATTN_WHEEL_URL"
+            mv -f -- "$partial" "$flash_wheel"
+        fi
+    fi
+    flash_wheel="$(realpath "$flash_wheel")"
+    [[ -f "$flash_wheel" ]] || die "Configured flash-attn wheel does not exist: $flash_wheel"
+    actual_sha256="$(sha256sum "$flash_wheel" | awk '{print $1}')"
+    [[ "$actual_sha256" == "$GR00T_FLASH_ATTN_SHA256" ]] || die \
+        "flash-attn SHA-256 mismatch: got $actual_sha256, expected $GR00T_FLASH_ATTN_SHA256"
+    echo "flash-attn SHA-256 verified: $actual_sha256"
+    uv pip install --python "$UV_PROJECT_ENVIRONMENT/bin/python" --offline --no-deps \
+        "$flash_wheel"
+fi
 
-echo "Decoding one official AV1 DROID frame through torchcodec ..."
-run_uv python - <<'PY'
-import os
-from pathlib import Path
-
-import numpy as np
-
-from gr00t.utils.video_utils import get_frames_by_indices
-
-videos = Path(os.environ["GR00T_DIR"]) / "demo_data" / "droid_sample" / "videos"
-sample = next(videos.rglob("*.mp4"))
-frames = get_frames_by_indices(str(sample), [0])
-assert frames.ndim == 4 and frames.shape[0] == 1 and frames.shape[-1] == 3
-assert frames.dtype == np.uint8
-print("torchcodec AV1 decode: OK", sample, frames.shape, frames.dtype)
-PY
+bash "$WORKSPACE_ROOT/scripts/verify_runtime.sh"
 
 echo "Setup complete. Next: make replay-smoke, then make open-loop"

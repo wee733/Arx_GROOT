@@ -83,6 +83,18 @@ fi
 if [[ -x "$UV_PROJECT_ENVIRONMENT/bin/python" ]]; then
     venv_required="$MIN_RUNTIME_FREE_GB"
     uv_required="$MIN_RUNTIME_FREE_GB"
+    if "$UV_PROJECT_ENVIRONMENT/bin/python" - <<'PY' >/dev/null 2>&1
+import importlib
+
+required = ("torch", "gr00t", "flash_attn", "torchcodec", "transformers")
+for name in required:
+    importlib.import_module(name)
+PY
+    then
+        pass "GR00T venv contains the required runtime modules"
+    else
+        fail "GR00T venv exists but is incomplete; run 'make setup'"
+    fi
 else
     venv_required="$MIN_SETUP_FREE_GB"
     uv_required="$MIN_UV_CACHE_FREE_GB"
@@ -109,13 +121,17 @@ else
     fail "HF filesystem has ${hf_free} GiB free; need at least ${hf_required} GiB"
 fi
 
-if command -v hf >/dev/null 2>&1 && hf auth whoami >/dev/null 2>&1; then
+if model_cache_ready; then
+    pass "base and gated Cosmos weights are available for offline use"
+elif command -v hf >/dev/null 2>&1 && timeout 30 hf auth whoami >/dev/null 2>&1; then
     pass "Hugging Face authentication is present"
-    if hf download "$GR00T_COSMOS_MODEL_ID" --include '*.safetensors' --dry-run --format quiet >/dev/null 2>&1; then
+    if timeout 60 hf download "$GR00T_COSMOS_MODEL_ID" --include '*.safetensors' --dry-run --format quiet >/dev/null 2>&1; then
         pass "access granted for gated backbone $GR00T_COSMOS_MODEL_ID"
     else
         fail "authenticated, but access to $GR00T_COSMOS_MODEL_ID is not granted"
     fi
+elif hf_credential_present; then
+    fail "a local Hugging Face credential exists, but authentication cannot be verified and the model cache is incomplete; huggingface.co may be unreachable, so copy the complete base and Cosmos cache from the 5090 machine"
 else
     fail "Hugging Face is not authenticated; accept the Cosmos model terms and run 'hf auth login'"
 fi

@@ -40,7 +40,7 @@ Isaac Sim /isaac_joint_states
 
 ```text
 joint1 [-3.14,  2.60] rad
-joint2 [-0.01,  3.00] rad
+joint2 [ 0.00,  3.00] rad
 joint3 [ 0.00,  3.14] rad
 joint4 [-1.30,  1.30] rad
 joint5 [-1.57,  1.57] rad

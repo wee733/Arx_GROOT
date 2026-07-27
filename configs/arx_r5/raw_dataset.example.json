@@ -1,0 +1,43 @@
+{
+  "schema_version": "arx-raw-v1",
+  "robot_type": "arx_r5",
+  "fps": 30,
+  "joint_names": [
+    "joint1",
+    "joint2",
+    "joint3",
+    "joint4",
+    "joint5",
+    "joint6",
+    "gripper"
+  ],
+  "state_units": [
+    "rad",
+    "rad",
+    "rad",
+    "rad",
+    "rad",
+    "rad",
+    "m"
+  ],
+  "action_units": [
+    "rad",
+    "rad",
+    "rad",
+    "rad",
+    "rad",
+    "rad",
+    "m"
+  ],
+  "action_source": "isaac_joint_commands",
+  "action_semantics": "absolute_command_target",
+  "camera_color_order": "RGB",
+  "camera_keys": [
+    "front",
+    "wrist"
+  ],
+  "video_codec": "h264",
+  "video_encoder": "libx264",
+  "video_pix_fmt": "yuv420p",
+  "notes": "Set video_encoder to the actual resolved encoder (libx264 or libopenh264). Both MP4 streams and trajectory.npz must be aligned one-to-one at 30 FPS."
+}

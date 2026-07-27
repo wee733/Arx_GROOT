@@ -103,7 +103,7 @@ def relative_fingerprint() -> str:
     return "sha256:" + hashlib.sha256(canonical.encode()).hexdigest()
 
 
-def validate(root: Path) -> None:
+def validate(root: Path, *, require_stats: bool = True) -> None:
     meta = root / "meta"
     info = load_json(meta / "info.json")
     modality = load_json(meta / "modality.json")
@@ -156,28 +156,35 @@ def validate(root: Path) -> None:
     )
     require(info.get("total_episodes") == len(episodes), "info.total_episodes disagrees with episodes.jsonl")
 
-    stats = load_json(meta / "stats.json")
-    relative_stats = load_json(meta / "relative_stats.json")
-    for feature_name in ("action", "observation.state"):
-        require(feature_name in stats, f"stats.json is missing {feature_name}")
+    if require_stats:
+        stats = load_json(meta / "stats.json")
+        relative_stats = load_json(meta / "relative_stats.json")
+        for feature_name in ("action", "observation.state"):
+            require(feature_name in stats, f"stats.json is missing {feature_name}")
+            for statistic in ("mean", "std", "min", "max", "q01", "q99"):
+                require_numeric_shape(
+                    stats[feature_name].get(statistic),
+                    (7,),
+                    f"stats.{feature_name}.{statistic}",
+                )
+            fingerprints = stats.get("__fingerprints__", {})
+            require(
+                fingerprints.get(feature_name)
+                == stats_fingerprint(feature_name, features[feature_name]),
+                f"stats fingerprint is missing/stale for {feature_name}; recompute with current GA stats.py",
+            )
+        require("single_arm" in relative_stats, "relative_stats.json is missing single_arm")
         for statistic in ("mean", "std", "min", "max", "q01", "q99"):
-            require_numeric_shape(stats[feature_name].get(statistic), (7,), f"stats.{feature_name}.{statistic}")
-        fingerprints = stats.get("__fingerprints__", {})
+            require_numeric_shape(
+                relative_stats["single_arm"].get(statistic),
+                (16, 6),
+                f"relative_stats.single_arm.{statistic}",
+            )
         require(
-            fingerprints.get(feature_name) == stats_fingerprint(feature_name, features[feature_name]),
-            f"stats fingerprint is missing/stale for {feature_name}; recompute with current GA stats.py",
+            relative_stats.get("__fingerprints__", {}).get("single_arm")
+            == relative_fingerprint(),
+            "relative_stats fingerprint is missing/stale for the ARX 16x6 contract",
         )
-    require("single_arm" in relative_stats, "relative_stats.json is missing single_arm")
-    for statistic in ("mean", "std", "min", "max", "q01", "q99"):
-        require_numeric_shape(
-            relative_stats["single_arm"].get(statistic),
-            (16, 6),
-            f"relative_stats.single_arm.{statistic}",
-        )
-    require(
-        relative_stats.get("__fingerprints__", {}).get("single_arm") == relative_fingerprint(),
-        "relative_stats fingerprint is missing/stale for the ARX 16x6 contract",
-    )
 
     parquets = sorted((root / "data").rglob("episode_*.parquet"))
     require(len(parquets) == len(episodes), "parquet episode count disagrees with episodes.jsonl")
@@ -190,16 +197,29 @@ def validate(root: Path) -> None:
 
     print(f"[PASS] ARX metadata contract: {root}")
     print(f"       fps={fps}, state/action=7D [joint1..joint6, gripper], cameras=front+wrist")
-    print("       stats horizon=(16,6); episode/video indices are complete")
-    print("       note: parquet values, timestamps, ranges and video frame counts still need runtime validation")
+    if require_stats:
+        print("       stats horizon=(16,6); episode/video indices are complete")
+    else:
+        print("       stats check skipped; episode/video indices are complete")
+    print(
+        "       note: run validate_arx_dataset_runtime.py for parquet values, timestamps, ranges and video frames"
+    )
 
 
 def main() -> int:
-    if len(sys.argv) != 2:
-        print(f"Usage: {Path(sys.argv[0]).name} DATASET_ROOT", file=sys.stderr)
+    args = sys.argv[1:]
+    skip_stats = False
+    if "--skip-stats" in args:
+        args.remove("--skip-stats")
+        skip_stats = True
+    if len(args) != 1:
+        print(
+            f"Usage: {Path(sys.argv[0]).name} [--skip-stats] DATASET_ROOT",
+            file=sys.stderr,
+        )
         return 2
     try:
-        validate(Path(sys.argv[1]).expanduser().resolve())
+        validate(Path(args[0]).expanduser().resolve(), require_stats=not skip_stats)
     except ValueError as exc:
         print(f"[FAIL] {exc}", file=sys.stderr)
         return 1
